@@ -225,3 +225,55 @@ module ComputeTests =
 
         StringAssert.Contains("var<workgroup>", shader.code)
         StringAssert.Contains("workgroupBarrier();", shader.code)
+
+module UnsupportedStageTests =
+
+    let private config (lastStage : ShaderStage) =
+        {
+            depthRange     = Range1f(-1.0f, 1.0f)
+            flipHandedness = false
+            lastStage      = lastStage
+            outputs        = Map.empty
+        }
+
+    let private expectFailure (module_ : Module) (expected : string) =
+        let exn = Assert.Throws(fun () -> ModuleCompiler.compileWGSL wgsl module_ |> ignore)
+        StringAssert.Contains(expected, exn.Message)
+
+    [<Test>]
+    let ``geometry stage is rejected with an explanation`` () =
+        Setup.run ()
+
+        let effect =
+            Effect.compose [
+                Effect.ofFunction Shaders.stageVertex
+                Effect.ofFunction Shaders.stageGeometry
+            ]
+
+        let module_ = effect |> Effect.toModule (config ShaderStage.Geometry)
+        expectFailure module_ "no geometry shader stage"
+
+    [<Test>]
+    let ``tessellation stages are rejected with an explanation`` () =
+        Setup.run ()
+
+        let effect =
+            Effect.compose [
+                Effect.ofFunction Shaders.stageVertex
+                Effect.ofFunction Shaders.stageTessellation
+            ]
+
+        let module_ = effect |> Effect.toModule (config ShaderStage.TessControl)
+        expectFailure module_ "no tessellation shader stages"
+
+    [<Test>]
+    let ``raytracing stages are rejected with an explanation`` () =
+        Setup.run ()
+
+        let effect =
+            raytracingEffect {
+                raygen Shaders.stageRaygen
+            }
+
+        let module_ = RaytracingEffect.toModule effect
+        expectFailure module_ "no raytracing pipeline"

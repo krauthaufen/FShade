@@ -734,8 +734,26 @@ module internal Assemble =
 
         let stage = stages.Stage
         let isCompute = stage = ShaderStage.Compute
-        if stage <> ShaderStage.Vertex && stage <> ShaderStage.Fragment && not isCompute then
-            failwithf "[WGSL] unsupported stage %A" stage
+
+        // WebGPU only has vertex, fragment and compute stages. Geometry and
+        // tessellation do not exist in the API, and the raytracing proposals
+        // are not shipped. Fail with an actionable message instead of
+        // emitting invalid WGSL.
+        match stage with
+        | ShaderStage.Vertex | ShaderStage.Fragment | ShaderStage.Compute -> ()
+        | ShaderStage.Geometry ->
+            failwith "[WGSL] WebGPU has no geometry shader stage. Generate the extra geometry in a compute shader (write the vertices to a storage buffer) and draw it with drawIndirect."
+        | ShaderStage.TessControl | ShaderStage.TessEval ->
+            failwith "[WGSL] WebGPU has no tessellation shader stages. Tessellate in a compute shader (or on the CPU) and draw the resulting vertices."
+        | ShaderStage.RayGeneration
+        | ShaderStage.Intersection
+        | ShaderStage.AnyHit
+        | ShaderStage.ClosestHit
+        | ShaderStage.Miss
+        | ShaderStage.Callable ->
+            failwith "[WGSL] WebGPU has no raytracing pipeline: the acceleration-structure and ray-query proposals are not shipped. Use a compute shader with explicit BVH traversal, or compile this effect with the GLSL backend."
+        | s ->
+            failwithf "[WGSL] unsupported stage %A" s
 
         if not isCompute && not e.cArguments.IsEmpty then
             failwith "[WGSL] entry point arguments are only implemented for compute stages"
@@ -1061,7 +1079,7 @@ module internal Assemble =
 
             | CRaytracingDataDef r ->
                 if not r.IsEmpty then
-                    failwith "[WGSL] raytracing data is not supported by the WebGPU backend"
+                    failwith "[WGSL] raytracing data is not supported by the WebGPU backend: WebGPU has no raytracing pipeline. Use a compute shader with explicit BVH traversal, or compile the effect with the GLSL backend."
 
         let iface =
             {

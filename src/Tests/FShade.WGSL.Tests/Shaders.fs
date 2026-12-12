@@ -252,3 +252,32 @@ module Shaders =
             barrier()
             dst.[id] <- sum.Value
         }
+
+    // ------------------------------------------------------------------
+    // stages WebGPU does not have (diagnostics tests)
+    // ------------------------------------------------------------------
+
+    type StageVertex =
+        {
+            [<Position>] pos : V4f
+        }
+
+    let stageVertex (v : StageVertex) =
+        vertex { return v }
+
+    let stageGeometry (t : Triangle<StageVertex>) =
+        triangle {
+            yield t.P0
+            yield t.P1
+            yield t.P2
+        }
+
+    let stageTessellation (t : Patch<3 N, StageVertex>) =
+        tessellation {
+            let! coord = tessellateTriangle 2.0f (2.0f, 2.0f, 2.0f)
+            let p = t.[0].pos * coord.X + t.[1].pos * coord.Y + t.[2].pos * coord.Z
+            return { t.[0] with pos = p }
+        }
+
+    let stageRaygen (_ : RayGenerationInput) =
+        raygen { () }

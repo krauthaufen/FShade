@@ -225,10 +225,29 @@ wraps a `transpose`. This makes a `M44f` upload byte-compatible with
 Everything else is a `@location(n)` varying. Input/output locations are assigned
 in declaration order (outputs honour `ParameterDecoration.Slot`).
 
+## Stages WebGPU Does Not Have
+
+WGSL only defines `@vertex`, `@fragment` and `@compute`. There is no geometry
+or tessellation stage, and hardware ray tracing is still an open proposal
+(gpuweb#11054 / gpuweb#11056), not part of WebGPU. The backend therefore
+rejects those stages with an explicit message instead of emitting invalid
+WGSL:
+
+| FShade stage | Supported WebGPU approach |
+|--------------|---------------------------|
+| `Geometry` | Compute shader writing vertices/indices to storage buffers, then `drawIndirect` |
+| `TessControl` / `TessEval` | Tessellate on the CPU or in a compute shader, then draw the generated vertices |
+| `RayGeneration` / `ClosestHit` / ... | Compute shader with explicit BVH traversal (software ray tracing), or the GLSL backend for native Vulkan/D3D12 |
+
+Geometry and tessellation emulation is a host-side pipeline (storage buffers,
+indirect draws, dispatch), not a shader-stage translation: WGSL has no syntax
+for either stage.
+
 ## Limitations
 
-- Only **vertex**, **fragment** and **compute** stages. Geometry, tessellation
-  and raytracing are not implemented.
+- Only **vertex**, **fragment** and **compute** stages. This is a WebGPU
+  restriction, not a missing feature: WGSL has no geometry or tessellation
+  stages, and the raytracing proposals are not shipped.
 - Atomics (`Atomic.*`) are not translated yet.
 - No storage images (`Image2d<...>`), no `Debug.Printf`.
 - Array/cube-array textures cannot be sampled yet (WGSL wants the array index as
