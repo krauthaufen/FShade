@@ -9,6 +9,7 @@ open System.Text.RegularExpressions
 open FShade
 open FShade.Imperative
 open FShade.GLSL
+open Aardvark.Base
 
 /// Configuration of the WGSL backend.
 type Config =
@@ -27,6 +28,13 @@ module Config =
 // Binding layout
 // ---------------------------------------------------------------------------
 
+/// A `var<workgroup>` declaration backing an `allocateShared` buffer.
+type internal WGSLWorkgroupVar =
+    {
+        name     : string
+        typeName : string
+    }
+
 type internal Layout =
     {
         uniformBuffers : WGSLUniformBuffer list
@@ -38,6 +46,11 @@ type internal Layout =
         samplers       : WGSLSamplerBinding list
         /// texture/sampler uniform name -> WGSL binding variable name
         bindingExpr    : Map<string, string>
+        /// True when the module contains a compute entry point. Compute
+        /// builtins are only available in that case.
+        compute        : bool
+        /// workgroup-address-space declarations (`allocateShared`)
+        workgroupVars  : WGSLWorkgroupVar list
     }
 
 module internal Layout =
@@ -53,7 +66,7 @@ module internal Layout =
         if s.Length = 0 then "u"
         else string (Char.ToLowerInvariant s.[0]) + s.Substring 1
 
-    let build (config : Config) (uniforms : CUniform list) : Layout =
+    let build (config : Config) (compute : bool) (uniforms : CUniform list) : Layout =
         let mutable binding = 0
         let nextBinding () =
             let b = binding
@@ -79,10 +92,25 @@ module internal Layout =
             |> List.groupBy (fun u -> Option.defaultValue "Uniforms" u.cUniformBuffer)
             |> List.sortBy fst
 
-        if uniforms |> List.exists (fun u -> u.cUniformBuffer = Some "SharedMemory") then
-            failwith "[WGSL] compute shared memory (`allocateShared`) is not implemented yet"
+        let shared =
+            uniforms
+            |> List.filter (fun u -> u.cUniformBuffer = Some "SharedMemory")
+            |> List.sortBy (fun u -> u.cUniformName)
 
         let mutable uniformExpr = Map.empty
+
+        let workgroupVars =
+            shared |> List.map (fun u ->
+                if not compute then
+                    failwithf "[WGSL] '%s' uses workgroup memory, which is only available in compute shaders" u.cUniformName
+
+                let ty = WGSLType.ofCType u.cUniformType
+                // Workgroup memory must have a static size (no runtime arrays).
+                let _ = WGSLType.size ty
+
+                let name = Keywords.sanitize u.cUniformName
+                uniformExpr <- Map.add u.cUniformName name uniformExpr
+                { name = name; typeName = WGSLType.name ty })
 
         let uniformBuffers =
             bufferFields |> List.map (fun (scope, fields) ->
@@ -193,6 +221,8 @@ module internal Layout =
             textures       = textures
             samplers       = samplers
             bindingExpr    = bindingExpr
+            compute        = compute
+            workgroupVars  = workgroupVars
         }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +233,10 @@ type internal Scope =
     {
         config      : Config
         stage       : ShaderStage
+        /// True when the module is a compute shader. Compute builtins are read
+        /// from per-invocation `var<private>` globals that the compute entry
+        /// point initializes, so helper functions may use them too.
+        compute     : bool
         uniformExpr : Map<string, string>
         storageExpr : Map<string, string>
         /// texture/sampler uniform name -> WGSL binding variable
@@ -263,6 +297,22 @@ module internal Emit =
         | CCallIntrinsic(_, ctor, [| t; s |])
             when not (isNull ctor.intrinsicName) && ctor.intrinsicName.Contains "sampler" ->
             Some (t, s)
+        | _ -> None
+
+    /// Translates the GLSL-flavoured compute builtins to the private globals
+    /// that the compute entry point initializes from its WGSL parameters.
+    let private tryComputeBuiltin (s : Scope) (tag : string) =
+        let requireCompute name expr =
+            if s.compute then Some expr
+            else failwithf "[WGSL] %s is only available in compute shaders" name
+
+        match tag with
+        | "ivec3(gl_GlobalInvocationID)" -> requireCompute "getGlobalId()" "vec3<i32>(cs_global_id)"
+        | "ivec3(gl_LocalInvocationID)" -> requireCompute "getLocalId()" "vec3<i32>(cs_local_id)"
+        | "ivec3(gl_WorkGroupID)" -> requireCompute "getWorkGroupId()" "vec3<i32>(cs_workgroup_id)"
+        | "ivec3(gl_NumWorkGroups)" -> requireCompute "getWorkGroupCount()" "vec3<i32>(cs_num_workgroups)"
+        | "int(gl_LocalInvocationIndex)" -> requireCompute "getLocalIndex()" "i32(cs_local_index)"
+        | "ivec3(gl_WorkGroupSize)" -> requireCompute "getWorkGroupSize()" "cs_workgroup_size"
         | _ -> None
 
     let rec emitExpr (s : Scope) (e : CExpr) : string =
@@ -482,20 +532,23 @@ module internal Emit =
             let emitted = args |> Array.map (emitExpr s)
             match f.tag with
             | :? string as tag ->
-                if tag = "discard" then
-                    failwith "[WGSL] discard cannot be used in expression position"
-                elif tag = "barrier()" then
-                    "workgroupBarrier()"
-                elif tag.Contains "{" then
-                    WGSLIntrinsics.validateTemplate tag |> ignore
-                    Regex.Replace(
-                        tag,
-                        @"\{(\d+)\}",
-                        MatchEvaluator(fun m ->
-                            let i = int m.Groups.[1].Value
-                            if i < emitted.Length then emitted.[i] else m.Value)
-                    )
-                else tag
+                match tryComputeBuiltin s tag with
+                | Some e -> e
+                | None ->
+                    if tag = "discard" then
+                        failwith "[WGSL] discard cannot be used in expression position"
+                    elif tag = "barrier()" then
+                        "workgroupBarrier()"
+                    elif tag.Contains "{" then
+                        WGSLIntrinsics.validateTemplate tag |> ignore
+                        Regex.Replace(
+                            tag,
+                            @"\{(\d+)\}",
+                            MatchEvaluator(fun m ->
+                                let i = int m.Groups.[1].Value
+                                if i < emitted.Length then emitted.[i] else m.Value)
+                        )
+                    else tag
             | null ->
                 let name = WGSLIntrinsics.resolve emitted.Length f.intrinsicName
                 sprintf "%s(%s)" name (String.concat ", " emitted)
@@ -680,17 +733,24 @@ module internal Assemble =
             |> Option.defaultValue (ShaderStageDescription.Graphics { prev = None; self = ShaderStage.Vertex; next = None })
 
         let stage = stages.Stage
-        if stage <> ShaderStage.Vertex && stage <> ShaderStage.Fragment then
-            failwithf "[WGSL] only vertex and fragment stages are implemented (got %A)" stage
+        let isCompute = stage = ShaderStage.Compute
+        if stage <> ShaderStage.Vertex && stage <> ShaderStage.Fragment && not isCompute then
+            failwithf "[WGSL] unsupported stage %A" stage
 
-        if not e.cArguments.IsEmpty then
-            failwith "[WGSL] entry point arguments are not implemented"
+        if not isCompute && not e.cArguments.IsEmpty then
+            failwith "[WGSL] entry point arguments are only implemented for compute stages"
+
+        let localSize =
+            e.cDecorations
+            |> List.tryPick (function EntryDecoration.LocalSize s -> Some s | _ -> None)
+            |> Option.defaultValue (V3i(1, 1, 1))
 
         let entryName =
             let prefix =
                 match stage with
                 | ShaderStage.Vertex -> "vs"
                 | ShaderStage.Fragment -> "fs"
+                | ShaderStage.Compute -> "cs"
                 | s -> failwithf "[WGSL] no entry prefix for stage %A" s
             prefix + "_" + Keywords.sanitize e.cEntryName
 
@@ -729,15 +789,16 @@ module internal Assemble =
 
         let scope =
             {
-                config      = config
-                stage       = stage
-                uniformExpr = layout.uniformExpr
-                storageExpr = layout.storageExpr
-                bindingExpr = layout.bindingExpr
-                inputExpr   = inputs |> List.map (fun (_, (sem, field, _)) -> sem, "input." + field) |> Map.ofList
-                outputExpr  = outputs |> List.map (fun (_, (sem, field, _)) -> sem, "output." + field) |> Map.ofList
-                outputVar   = if outputs.IsEmpty then None else Some "output"
-                pointers    = Set.empty
+                config       = config
+                stage        = stage
+                compute      = isCompute
+                uniformExpr  = layout.uniformExpr
+                storageExpr  = layout.storageExpr
+                bindingExpr  = layout.bindingExpr
+                inputExpr    = inputs |> List.map (fun (_, (sem, field, _)) -> sem, "input." + field) |> Map.ofList
+                outputExpr   = outputs |> List.map (fun (_, (sem, field, _)) -> sem, "output." + field) |> Map.ofList
+                outputVar    = if outputs.IsEmpty then None else Some "output"
+                pointers     = Set.empty
             }
 
         let body = Emit.emitStatement scope e.cBody
@@ -761,19 +822,60 @@ module internal Assemble =
             text.AppendLine "};" |> ignore
             text.AppendLine() |> ignore
 
+        // WGSL exposes the compute builtins as entry-point parameters. The
+        // module-level `var<private>` globals let helper functions read them.
+        let computeParams =
+            if isCompute then
+                [
+                    "cs_global_id_in", "cs_global_id", "@builtin(global_invocation_id)", "vec3<u32>"
+                    "cs_local_id_in", "cs_local_id", "@builtin(local_invocation_id)", "vec3<u32>"
+                    "cs_local_index_in", "cs_local_index", "@builtin(local_invocation_index)", "u32"
+                    "cs_workgroup_id_in", "cs_workgroup_id", "@builtin(workgroup_id)", "vec3<u32>"
+                    "cs_num_workgroups_in", "cs_num_workgroups", "@builtin(num_workgroups)", "vec3<u32>"
+                ]
+            else []
+
         let bodyText =
-            match scope.outputVar with
-            | Some o ->
-                let decl = sprintf "var %s: %s;" o outStructName
-                if alwaysReturns e.cBody then decl + "\n" + body
-                else decl + "\n" + body + "\n" + sprintf "return %s;" o
-            | None -> body
+            if isCompute then
+                let prologue =
+                    computeParams
+                    |> List.map (fun (p, g, _, _) -> sprintf "%s = %s;" g p)
+                    |> String.concat "\n"
+                prologue + "\n" + body
+            else
+                match scope.outputVar with
+                | Some o ->
+                    let decl = sprintf "var %s: %s;" o outStructName
+                    if alwaysReturns e.cBody then decl + "\n" + body
+                    else decl + "\n" + body + "\n" + sprintf "return %s;" o
+                | None -> body
 
-        let param = if inputs.IsEmpty then "()" else sprintf "(input: %s)" inStructName
-        let ret = if outputs.IsEmpty then "" else sprintf " -> %s" outStructName
-        let attr = if stage = ShaderStage.Vertex then "@vertex" else "@fragment"
+        let param =
+            if isCompute then
+                computeParams
+                |> List.map (fun (p, _, a, t) -> sprintf "%s %s: %s" a p t)
+                |> String.concat ", "
+                |> sprintf "(%s)"
+            elif inputs.IsEmpty then "()"
+            else sprintf "(input: %s)" inStructName
 
-        text.AppendLine(sprintf "%s" attr) |> ignore
+        let ret =
+            if isCompute || outputs.IsEmpty then ""
+            else sprintf " -> %s" outStructName
+
+        let attrs =
+            match stage with
+            | ShaderStage.Vertex -> [ "@vertex" ]
+            | ShaderStage.Fragment -> [ "@fragment" ]
+            | ShaderStage.Compute ->
+                [
+                    "@compute"
+                    sprintf "@workgroup_size(%d, %d, %d)" localSize.X localSize.Y localSize.Z
+                ]
+            | s -> failwithf "[WGSL] no entry attribute for stage %A" s
+
+        for attr in attrs do
+            text.AppendLine attr |> ignore
         text.AppendLine(sprintf "fn %s%s%s {" entryName param ret) |> ignore
         text.AppendLine(Emit.indent bodyText) |> ignore
         text.AppendLine "}" |> ignore
@@ -828,6 +930,7 @@ module internal Assemble =
             {
                 config      = config
                 stage       = ShaderStage.Vertex
+                compute     = layout.compute
                 uniformExpr = layout.uniformExpr
                 storageExpr = layout.storageExpr
                 bindingExpr = layout.bindingExpr
@@ -853,6 +956,7 @@ module internal Assemble =
             {
                 config      = config
                 stage       = ShaderStage.Vertex
+                compute     = layout.compute
                 uniformExpr = layout.uniformExpr
                 storageExpr = layout.storageExpr
                 bindingExpr = layout.bindingExpr
@@ -864,14 +968,22 @@ module internal Assemble =
         sprintf "const %s = %s;" (Keywords.sanitize name) (Emit.emitRExpr scope init)
 
     let assemble (config : Config) (m : CModule) : WGSLShader =
-        let layout = Layout.build config m.uniforms
-
         let rec flatten (d : CValueDef) =
             match d with
             | CConditionalDef(_, inner) -> inner |> List.collect flatten
             | d -> [d]
 
         let values = m.values |> List.collect flatten
+
+        let isComputeEntry (e : CEntryDef) =
+            e.cDecorations
+            |> List.exists (function EntryDecoration.Stages s -> s.Stage = ShaderStage.Compute | _ -> false)
+
+        let computeEntries =
+            values |> List.choose (function CEntryDef e when isComputeEntry e -> Some e | _ -> None)
+
+        let compute = not computeEntries.IsEmpty
+        let layout = Layout.build config compute m.uniforms
 
         let sb = StringBuilder()
 
@@ -892,7 +1004,38 @@ module internal Assemble =
         for b in layout.samplers do
             sb.AppendLine(sprintf "@group(%d) @binding(%d) var %s: %s;" b.group b.binding b.name b.typeName) |> ignore
 
-        if layout.textures.Length + layout.samplers.Length + layout.uniformBuffers.Length + layout.storageBuffers.Length > 0 then
+        for w in layout.workgroupVars do
+            sb.AppendLine(sprintf "var<workgroup> %s: %s;" w.name w.typeName) |> ignore
+
+        if compute then
+            // The compute entry point receives the WGSL builtins as parameters
+            // and copies them into these per-invocation globals so that helper
+            // functions can read them as well.
+            for (name, ty) in
+                [
+                    "cs_global_id", "vec3<u32>"
+                    "cs_local_id", "vec3<u32>"
+                    "cs_local_index", "u32"
+                    "cs_workgroup_id", "vec3<u32>"
+                    "cs_num_workgroups", "vec3<u32>"
+                ] do
+                sb.AppendLine(sprintf "var<private> %s: %s;" name ty) |> ignore
+
+            let localSize =
+                let sizes =
+                    computeEntries
+                    |> List.choose (fun e ->
+                        e.cDecorations |> List.tryPick (function EntryDecoration.LocalSize s -> Some s | _ -> None))
+                    |> List.distinct
+
+                match sizes with
+                | [] -> V3i.One
+                | [s] -> s
+                | _ -> failwithf "[WGSL] compute entry points with different workgroup sizes (%A) cannot share one module" sizes
+
+            sb.AppendLine(sprintf "const cs_workgroup_size = vec3<i32>(%d, %d, %d);" localSize.X localSize.Y localSize.Z) |> ignore
+
+        if layout.textures.Length + layout.samplers.Length + layout.uniformBuffers.Length + layout.storageBuffers.Length + layout.workgroupVars.Length > 0 || compute then
             sb.AppendLine() |> ignore
 
         let mutable stages = []

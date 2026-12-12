@@ -195,3 +195,60 @@ module Shaders =
             let c = if acc > 0.0f then V4f(acc, 0.0f, 0.0f, 1.0f) else V4f(0.0f, -acc, 0.0f, 1.0f)
             return c
         }
+
+    // ------------------------------------------------------------------
+    // compute shaders
+    // ------------------------------------------------------------------
+
+    [<LocalSize(X = 8, Y = 4, Z = 2)>]
+    let computeNop () =
+        compute {
+            ()
+        }
+
+    /// Reads one storage buffer and writes another using the global id.
+    let computeCopy (dst : int[]) (src : int[]) =
+        compute {
+            let id = getGlobalId()
+            dst.[id.X] <- src.[id.X] + 1
+        }
+
+    [<ReflectedDefinition>]
+    let indexOfCell () =
+        (getGlobalId()).X
+
+    /// A helper function (not the entry point) reads a compute builtin.
+    let computeHelper (dst : int[]) =
+        compute {
+            dst.[indexOfCell()] <- 42
+        }
+
+    [<LocalSize(X = 4, Y = 2, Z = 1)>]
+    let computeWorkgroup (dst : int[]) =
+        compute {
+            let id = getGlobalId()
+            let s = getWorkGroupSize()
+            dst.[id.X] <- s.X + s.Y + s.Z
+        }
+
+    /// Workgroup memory + a barrier: every invocation writes one element,
+    /// then reads the mirrored element written by another invocation.
+    let computeShared (dst : int[]) =
+        compute {
+            let shared = allocateShared<int> 64
+            let id = getGlobalId()
+            let lid = getLocalIndex()
+            shared.[lid] <- dst.[id.X]
+            barrier()
+            dst.[id.X] <- shared.[63 - lid]
+        }
+
+    /// Scalar workgroup memory (`allocateSharedValue`).
+    let computeSharedValue (dst : int[]) =
+        compute {
+            let sum = allocateSharedValue<int>()
+            let id = getLocalIndex()
+            if id = 0 then sum.Value <- 0
+            barrier()
+            dst.[id] <- sum.Value
+        }

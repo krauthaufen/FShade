@@ -21,6 +21,9 @@ let main _ =
             "textured", Compile.run "textured" (Effect.ofFunction Shaders.texturedQuad) (Effect.ofFunction Shaders.texturedQuadFrag)
             "waves", Compile.run "waves" (Effect.ofFunction Shaders.fullscreen) (Effect.ofFunction Shaders.waves)
             "loop", Compile.run "loop" (Effect.ofFunction Shaders.fullscreen) (Effect.ofFunction Shaders.accumulate)
+            "computeNop", Compile.runCompute "computeNop" (ComputeShader.ofFunction V3i.MaxValue Shaders.computeNop)
+            "computeCopy", Compile.runCompute "computeCopy" (ComputeShader.ofFunction (V3i 64) Shaders.computeCopy)
+            "computeShared", Compile.runCompute "computeShared" (ComputeShader.ofFunction (V3i 64) Shaders.computeShared)
         ]
 
     for (name, shader) in shaders do

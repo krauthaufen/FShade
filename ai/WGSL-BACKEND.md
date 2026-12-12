@@ -50,6 +50,41 @@ supported yet.
 
 Loose uniforms (no scope) are grouped into a synthetic buffer named `Uniforms`.
 
+## Compute Shaders
+
+`ComputeShader.toModule` produces a module with a single `@compute` entry point
+named `cs_main`:
+
+```fsharp
+let shader (dst : int[]) (src : int[]) =
+    compute {
+        let id = getGlobalId()
+        dst.[id.X] <- src.[id.X] + 1
+    }
+
+let wgslShader =
+    shader
+    |> ComputeShader.ofFunction V3i.MaxValue   // [<LocalSize>] on the function
+    |> ComputeShader.toModule
+    |> ModuleCompiler.compileWGSL wgsl
+```
+
+- `@workgroup_size` comes from `EntryDecoration.LocalSize` (the `[<LocalSize>]`
+  attribute or the `maxLocalSize` argument). A module cannot mix entry points
+  with different workgroup sizes.
+- WGSL exposes the compute builtins as entry-point parameters. The backend
+  declares `var<private>` globals (`cs_global_id`, `cs_local_id`,
+  `cs_local_index`, `cs_workgroup_id`, `cs_num_workgroups`) and copies the
+  parameters into them at the top of the entry point, so helper functions can
+  read the builtins too.
+- `getWorkGroupSize()` reads the module-level
+  `const cs_workgroup_size = vec3<i32>(X, Y, Z);`.
+- `barrier()` becomes `workgroupBarrier()`.
+- `allocateShared<'a> n` becomes `var<workgroup> name: array<T, n>;` and
+  `allocateSharedValue<'a>()` becomes `var<workgroup> name: T;` (compute only).
+- Array parameters become `var<storage, read|read_write>` bindings, exactly like
+  storage buffers in graphics stages.
+
 ## Program Interface
 
 ```fsharp
@@ -192,8 +227,9 @@ in declaration order (outputs honour `ParameterDecoration.Slot`).
 
 ## Limitations
 
-- Only **vertex** and **fragment** stages. Geometry, tessellation, compute
-  (`allocateShared`, barriers) and raytracing are not implemented.
+- Only **vertex**, **fragment** and **compute** stages. Geometry, tessellation
+  and raytracing are not implemented.
+- Atomics (`Atomic.*`) are not translated yet.
 - No storage images (`Image2d<...>`), no `Debug.Printf`.
 - Array/cube-array textures cannot be sampled yet (WGSL wants the array index as
   a separate argument; the GLSL intrinsic packs it into the coordinate).
@@ -212,9 +248,9 @@ const module = device.createShaderModule({ code });
 console.log((await module.getCompilationInfo()).messages);
 ```
 
-`dotnet test src/Tests/FShade.WGSL.Tests` compiles the sample shaders and checks
-the emitted constructs; Deno validation is an extra manual step (no CI
-dependency).
+`dotnet test src/Tests/FShade.WGSL.Tests` compiles the sample shaders (graphics
+and compute) and checks the emitted constructs; Deno validation is an extra
+manual step (no CI dependency).
 
 **Source Files:**
 - `src/Libs/FShade.WGSL/Keywords.fs` (reserved words, identifier mangling)

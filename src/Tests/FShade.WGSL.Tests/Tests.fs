@@ -44,6 +44,18 @@ module Compile =
 
         shader
 
+    /// Same as `run`, but for a single compute shader.
+    let runCompute (name : string) (shader : ComputeShader) : WGSLShader =
+        Setup.run ()
+
+        let module_ = ComputeShader.toModule shader
+        let shader = module_ |> ModuleCompiler.compileWGSL wgsl
+
+        Directory.CreateDirectory "/tmp/wgsl" |> ignore
+        File.WriteAllText(Path.Combine("/tmp/wgsl", name + ".wgsl"), shader.code)
+
+        shader
+
 module Tests =
 
     [<Test>]
@@ -156,3 +168,60 @@ module Tests =
                 (Effect.ofFunction Shaders.accumulate)
 
         StringAssert.Contains("for (", shader.code)
+
+module ComputeTests =
+
+    let private run (name : string) (shader : ComputeShader) : WGSLShader =
+        Compile.runCompute name shader
+
+    [<Test>]
+    let ``compute local size`` () =
+        let shader = run "computeNop" (ComputeShader.ofFunction V3i.MaxValue Shaders.computeNop)
+
+        StringAssert.Contains("@compute", shader.code)
+        StringAssert.Contains("@workgroup_size(8, 4, 2)", shader.code)
+        StringAssert.Contains("fn cs_main(", shader.code)
+
+        let stage = shader.iface.stages |> List.exactlyOne
+        Assert.AreEqual(ShaderStage.Compute, stage.stage)
+        Assert.AreEqual("cs_main", stage.entry)
+
+    [<Test>]
+    let ``compute storage buffers and global id`` () =
+        let shader = run "computeCopy" (ComputeShader.ofFunction (V3i 64) Shaders.computeCopy)
+
+        StringAssert.Contains("@builtin(global_invocation_id)", shader.code)
+        StringAssert.Contains("var<storage, read_write> dst", shader.code)
+        StringAssert.Contains("var<storage, read> src", shader.code)
+        StringAssert.Contains("cs_global_id = cs_global_id_in;", shader.code)
+
+        Assert.AreEqual(2, shader.iface.storageBuffers.Length)
+        let dst = shader.iface.storageBuffers |> List.find (fun b -> b.name = "dst")
+        Assert.AreEqual("read_write", dst.access)
+
+    [<Test>]
+    let ``compute helper uses builtins`` () =
+        let shader = run "computeHelper" (ComputeShader.ofFunction (V3i 64) Shaders.computeHelper)
+
+        StringAssert.Contains("cs_global_id", shader.code)
+
+    [<Test>]
+    let ``compute workgroup size`` () =
+        let shader = run "computeWorkgroup" (ComputeShader.ofFunction V3i.MaxValue Shaders.computeWorkgroup)
+
+        StringAssert.Contains("const cs_workgroup_size = vec3<i32>(4, 2, 1);", shader.code)
+
+    [<Test>]
+    let ``compute shared memory and barrier`` () =
+        let shader = run "computeShared" (ComputeShader.ofFunction (V3i 64) Shaders.computeShared)
+
+        StringAssert.Contains("var<workgroup>", shader.code)
+        StringAssert.Contains("workgroupBarrier();", shader.code)
+        StringAssert.Contains("@builtin(local_invocation_index)", shader.code)
+
+    [<Test>]
+    let ``compute scalar shared value`` () =
+        let shader = run "computeSharedValue" (ComputeShader.ofFunction (V3i 64) Shaders.computeSharedValue)
+
+        StringAssert.Contains("var<workgroup>", shader.code)
+        StringAssert.Contains("workgroupBarrier();", shader.code)

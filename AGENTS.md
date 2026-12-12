@@ -99,7 +99,7 @@ src/
 |  |- FShade.GLSL/         # GLSL backend: Config/Backend presets, Assembler, std140/std430 layout,
 |  |                       #   intrinsic tables, keyword mangling, extensions
 |  |- FShade.WGSL/         # WGSL/WebGPU backend: types + layout, intrinsic name translation,
-|  |                       #   Assembler, `ModuleCompiler.compileWGSL` (vertex/fragment only)
+|  |                       #   Assembler, `ModuleCompiler.compileWGSL` (vertex, fragment, compute)
 |  |- FShade.SpirV/        # direct SPIR-V backend: UNUSED and UNMAINTAINED (Vulkan goes through GLSL + glslang)
 |  `- FShade.Debug/        # hot-reload shader debugger (rebuilds projects, swaps shaders at runtime)
 |- FShade.Preprocessor/    # `fshadeaot` dotnet tool: ahead-of-time effect pickling via Mono.Cecil IL patching
