@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>FShade.WGSL</AssemblyName>
+    <OutputType>Library</OutputType>
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
+    <OutputPath>..\..\..\bin\Debug\</OutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
+    <OutputPath>..\..\..\bin\Release</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Keywords.fs" />
+    <Compile Include="Types.fs" />
+    <Compile Include="Intrinsics.fs" />
+    <Compile Include="Assembler.fs" />
+    <Compile Include="Backends.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FShade.Core\FShade.Core.fsproj" />
+    <ProjectReference Include="..\FShade.Imperative\FShade.Imperative.fsproj" />
+    <ProjectReference Include="..\FShade.GLSL\FShade.GLSL.fsproj" />
+  </ItemGroup>
+  <Import Project="..\..\..\.paket\Paket.Restore.targets" />
+</Project>

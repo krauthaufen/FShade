@@ -12,6 +12,7 @@ the doc you need. Verify API names in source with `rg`; source is truth.
 | Compute shaders, `LocalSize`, shared memory, arguments | COMPUTE.md | ~8 KB |
 | Raytracing stages, payloads, hit groups, SBT, SER | RAYTRACING.md | ~10 KB |
 | GLSL output, backend presets/config, program interface, bindings | GLSL-BACKEND.md | ~11 KB |
+| WGSL output for WebGPU, bindings/offsets, entry points, limitations | WGSL-BACKEND.md | ~10 KB |
 | Preprocessor, optimizer passes, Imperative IR, serializer, where to change what | COMPILER-INTERNALS.md | ~11 KB |
 | Printing GLSL, `Debug.Printf`, hot-reload debugger, error messages | DEBUG.md | ~9 KB |
 | Effect pickling, `fshadeaot`, blob versions, shader caches | AOT.md | ~7 KB |
@@ -47,6 +48,7 @@ conventions, compute/raytracing runtime APIs) is documented in that repository's
 - `GLSLShader`, `GLSLProgramInterface`, `GLSLUniformBuffer`, `GLSLStorageBuffer`, `GLSLSampler` -> GLSL-BACKEND.md
 - `BindingMode`, descriptor sets, unbounded arrays, `separateTexturesAndSamplers` -> GLSL-BACKEND.md
 - `IntrinsicFunctions`, `IntrinsicParameters`, `Keywords` -> GLSL-BACKEND.md
+- `ModuleCompiler.compileWGSL`, `wgsl`, `WGSLShader`, `WGSLShaderInterface`, `WGSLUniformBuffer`, `WGSLBufferField` -> WGSL-BACKEND.md
 
 ### Internals
 - `Preprocessor`, `preprocessNormalS`/`ComputeS`/`RaytracingS`, `Preprocessor.State` -> COMPILER-INTERNALS.md
@@ -64,7 +66,7 @@ conventions, compute/raytracing runtime APIs) is documented in that repository's
 - **Pipeline**: quotation -> `Preprocessor` -> `Shader` -> `Effect` (compose/link) -> Imperative `Module` -> `ModuleCompiler.compile` -> GLSL `Assembler` -> `GLSLShader`
 - **Float type**: `float32`/`V4f`/`M44f`; `float`/`V4d` are GLSL doubles since 5.7.0
 - **Uniform naming**: `uniform?Scope?Name` -> uniform buffer `Scope`, field `Name`; `StorageBuffer` scope = SSBO
-- **Backend**: GL via `glsl430`-like config, Vulkan via `glslVulkan` + glslang; `FShade.SpirV` is unmaintained
+- **Backend**: GL via `glsl430`-like config, Vulkan via `glslVulkan` + glslang; WebGPU via `ModuleCompiler.compileWGSL`; `FShade.SpirV` is unmaintained
 - **Caching**: effects by content hash (`Effect.Id`); `Effect.clearCaches()` in tests
 - **Build/test**: `./build.sh`, `dotnet test src/FShade.sln`
 
@@ -75,6 +77,7 @@ conventions, compute/raytracing runtime APIs) is documented in that repository's
 | A shader does not compile or an output is missing | SHADER-DSL.md, DEBUG.md |
 | Composition produces unexpected results | EFFECTS.md |
 | Generated GLSL has wrong bindings/sets/layouts | GLSL-BACKEND.md |
+| Generating WGSL / binding WebGPU buffers, or a WGSL compile error | WGSL-BACKEND.md |
 | Adding an intrinsic, builtin, optimizer rule or IR node | COMPILER-INTERNALS.md, GLSL-BACKEND.md |
 | Hot reload or printf does not work | DEBUG.md |
 | Startup is slow / AOT blobs fail | AOT.md |

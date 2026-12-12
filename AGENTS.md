@@ -67,6 +67,7 @@ if no release with that version exists yet.
 | Compute shaders | `src/Libs/FShade.Core/ComputeShader.fs`, `Shader.fs` (`preprocessComputeS`) | |
 | Raytracing | `src/Libs/FShade.Core/Raytracing*.fs`, `ShaderBindingTableLayout.fs`, `Shader.fs` (`preprocessRaytracingS`) | |
 | GLSL code generation | `src/Libs/FShade.GLSL/Assembler.fs`, `UniformBufferLayout.fs`, `Keywords.fs`, `Extensions.fs` | |
+| WGSL code generation | `src/Libs/FShade.WGSL/**` | |
 | Backend presets | `src/Libs/FShade.GLSL/Backends.fs` | |
 | Imperative IR / C-like lowering | `src/Libs/FShade.Imperative/**` | |
 | Effect serialization / hashing | `src/Libs/FShade.Core/Serializer.fs`, `src/Libs/FShade.Imperative/Hashing.fs` + tests in `FShade.Core.Tests/Hashes.fs` | Changing the blob format without bumping `blobFormatVersion` in `Effect.fs` |
@@ -97,11 +98,14 @@ src/
 |  |                       #   Shader/Effect/ComputeShader/RaytracingEffect, Serializer, ShaderDebugger hook
 |  |- FShade.GLSL/         # GLSL backend: Config/Backend presets, Assembler, std140/std430 layout,
 |  |                       #   intrinsic tables, keyword mangling, extensions
+|  |- FShade.WGSL/         # WGSL/WebGPU backend: types + layout, intrinsic name translation,
+|  |                       #   Assembler, `ModuleCompiler.compileWGSL` (vertex/fragment only)
 |  |- FShade.SpirV/        # direct SPIR-V backend: UNUSED and UNMAINTAINED (Vulkan goes through GLSL + glslang)
 |  `- FShade.Debug/        # hot-reload shader debugger (rebuilds projects, swaps shaders at runtime)
 |- FShade.Preprocessor/    # `fshadeaot` dotnet tool: ahead-of-time effect pickling via Mono.Cecil IL patching
 `- Tests/
    |- FShade.GLSL.Tests/   # NUnit: compile effects to GLSL, validate with glslang, regex-check output
+   |- FShade.WGSL.Tests/   # NUnit: compile effects to WGSL, regex-check output, write /tmp/wgsl for Deno
    |- FShade.Core.Tests/   # NUnit: optimizer, effect identity/caching, dependencies, serializer hashes
    `- FShade.Demo/         # scratch console app (not a test)
 ```
@@ -114,6 +118,9 @@ F# quotation  ->  Preprocessor (Shader.fs)  ->  Shader record (per stage)
   ->  Imperative Module (EntryPoint list)  ->  ModuleCompiler.compile (CModule)  ->  GLSL Assembler
   ->  GLSLShader { code; iface : GLSLProgramInterface }
 ```
+
+For WebGPU, the last step becomes `ModuleCompiler.compileWGSL wgsl`, returning a
+`WGSLShader { code; iface : WGSLShaderInterface }` (see `ai/WGSL-BACKEND.md`).
 
 ## Key Concepts
 

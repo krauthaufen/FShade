@@ -1,3 +1,6 @@
+- [WGSL] Fix entry points without inputs emitting `fn fs_main -> ...` instead of `fn fs_main() -> ...`
+- [WGSL] Add `FShade.WGSL` backend: `ModuleCompiler.compileWGSL` compiles vertex/fragment effects to WGSL plus a reflected interface (bindings, uniform offsets, vertex attributes) for WebGPU
+
 ### 5.7.22
 - Support `inline` utility functions with SRTP constraints (e.g. generic `x + y`, `GenericOne`, member constraints)
 - Identical compiler-generated helper functions are emitted only once
