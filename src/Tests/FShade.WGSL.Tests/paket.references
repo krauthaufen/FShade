@@ -1,0 +1,8 @@
+group Test
+
+FsUnit
+NUnit
+NUnit3TestAdapter
+FsCheck.NUnit
+FSharp.Core
+Microsoft.NET.Test.Sdk

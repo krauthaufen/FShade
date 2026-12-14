@@ -1,3 +1,5 @@
+- [WGSL] Add `FShade.WGSL` backend: `ModuleCompiler.compileWGSL` compiles vertex, fragment and compute shaders to WGSL plus a reflected interface for WebGPU
+
 ### 5.7.22
 - Support `inline` utility functions with SRTP constraints (e.g. generic `x + y`, `GenericOne`, member constraints)
 - Identical compiler-generated helper functions are emitted only once

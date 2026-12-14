@@ -1,0 +1,9 @@
+{
+  "name": "fshade-wgsl-validator",
+  "private": true,
+  "description": "Validates generated WGSL with Dawn (Tint), the WebGPU implementation used by Chromium.",
+  "type": "module",
+  "dependencies": {
+    "webgpu": "0.6.2"
+  }
+}
