@@ -4,25 +4,19 @@ open System
 open System.Reflection
 open System.Collections.Concurrent
 
-open Aardvark.Base
-
 open FShade
 open FShade.Imperative
-open FShade.GLSL
-open FShade.GLSL.Utilities
 open FShade.WGSL
 
 /// The WebGPU backend. It lowers an imperative `Module` to a WGSL source
 /// string plus a reflected interface (bindings, offsets, vertex attributes).
 ///
-/// The pipeline mirrors the GLSL backend:
-///
 ///     effect |> Effect.toModule config
 ///            |> ModuleCompiler.compileWGSL wgsl
 ///
-/// Only vertex and fragment stages are implemented so far; textures and
-/// samplers are always split (WGSL requires separate `texture_*` and
-/// `sampler` bindings).
+/// Vertex, fragment and compute stages are available. FShade's samplers are
+/// always split into a `texture_*` and a `sampler` binding, since WGSL has no
+/// combined samplers.
 type WGSLBackend private(config : Config) =
     inherit Compiler.Backend()
 
@@ -35,84 +29,16 @@ type WGSLBackend private(config : Config) =
 
     override x.TryGetIntrinsicMethod (c : MethodInfo) =
         match c with
-            | IntrinsicFunction f -> Some f
-            | TextureLookup (fmt, exts, isSampler) ->
-                Some { CIntrinsic.tagged fmt with additional = exts; isSamplerFunction = isSampler }
-            | _ -> c.Intrinsic<GLSLIntrinsicAttribute>()
+        | Intrinsics.IntrinsicFunction f -> Some f
+        | _ ->
+            match Intrinsics.tryGetTextureCall c with
+            | Some f -> Some f
+            | None -> c.Intrinsic<WGSLIntrinsicAttribute>()
 
     override x.TryGetIntrinsicCtor (_ : ConstructorInfo) = None
 
     override x.TryGetIntrinsicType (t : Type) =
-        match t with
-            | SamplerType(dim, arr, shadow, ms, valueType) ->
-                let dimStr =
-                    match dim with
-                        | SamplerDimension.Sampler1d -> "1D"
-                        | SamplerDimension.Sampler2d -> "2D"
-                        | SamplerDimension.Sampler3d -> "3D"
-                        | SamplerDimension.SamplerCube -> "Cube"
-                        | _ -> failwith "[WGSL] unsupported sampler dimension"
-
-                let shadowSuffix = if shadow then "Shadow" else ""
-                let msSuffix = if ms then "MS" else ""
-                let typePrefix =
-                    match valueType.Name with
-                        | "V4i" -> "i"
-                        | "V4ui" -> "u"
-                        | _ -> ""
-
-                let name =
-                    if arr then sprintf "%ssampler%s%sArray%s" typePrefix dimStr msSuffix shadowSuffix
-                    else sprintf "%ssampler%s%s%s" typePrefix dimStr msSuffix shadowSuffix
-
-                Some {
-                    intrinsicTypeName = name
-                    tag =
-                        GLSLTextureLike.GLSLSampler {
-                            original = t
-                            dimension = dim
-                            isShadow = shadow
-                            isArray = arr
-                            isMS = ms
-                            valueType = GLSLType.ofCType true (CType.ofType x valueType)
-                        }
-                }
-
-            | ImageType(tFmt, dim, arr, ms, valueType) ->
-                let dimStr =
-                    match dim with
-                        | SamplerDimension.Sampler1d -> "1D"
-                        | SamplerDimension.Sampler2d -> "2D"
-                        | SamplerDimension.Sampler3d -> "3D"
-                        | SamplerDimension.SamplerCube -> "Cube"
-                        | _ -> failwith "[WGSL] unsupported image dimension"
-
-                let msSuffix = if ms then "MS" else ""
-                let typePrefix =
-                    match valueType.Name with
-                        | "V4i" -> "i"
-                        | "V4ui" -> "u"
-                        | _ -> ""
-
-                let name =
-                    if arr then sprintf "%simage%s%sArray" typePrefix dimStr msSuffix
-                    else sprintf "%simage%s%s" typePrefix dimStr msSuffix
-
-                Some {
-                    intrinsicTypeName = name
-                    tag =
-                        GLSLTextureLike.GLSLImage {
-                            original = t
-                            dimension = dim
-                            format = ImageFormat.ofFormatType tFmt
-                            isArray = arr
-                            isMS = ms
-                            valueType = GLSLType.ofCType true (CType.ofType x valueType)
-                        }
-                }
-
-            | _ ->
-                None
+        Intrinsics.tryGetType t
 
 [<AutoOpen>]
 module WGSLBackends =
@@ -124,13 +50,29 @@ module WGSLBackends =
     [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
     module ModuleCompiler =
 
+        /// WebGPU only has vertex, fragment and compute stages.
+        let private checkStages (module_ : Module) =
+            for e in module_.Entries do
+                let stage =
+                    e.decorations |> List.tryPick (function EntryDecoration.Stages s -> Some s.Stage | _ -> None)
+
+                match stage with
+                | None | Some (ShaderStage.Vertex | ShaderStage.Fragment | ShaderStage.Compute) -> ()
+                | Some ShaderStage.Geometry ->
+                    raise (WGSLUnsupportedException "[WGSL] WebGPU has no geometry shader stage. Generate the extra geometry in a compute shader (write the vertices to a storage buffer) and draw it with drawIndirect.")
+                | Some (ShaderStage.TessControl | ShaderStage.TessEval) ->
+                    raise (WGSLUnsupportedException "[WGSL] WebGPU has no tessellation shader stages. Tessellate in a compute shader (or on the CPU) and draw the resulting vertices.")
+                | Some s ->
+                    raise (WGSLUnsupportedException (sprintf "[WGSL] WebGPU has no raytracing pipeline (%A): the acceleration-structure and ray-query proposals are not shipped. Use a compute shader with explicit BVH traversal, or compile this effect with the GLSL backend." s))
+
         /// Compiles a linked `Module` into WGSL source and its reflected interface.
+        /// Raises a `WGSLUnsupportedException` when the module uses a feature
+        /// that WGSL / WebGPU does not provide.
         let compileWGSL (config : Config) (module_ : Module) =
+            checkStages module_
+
             let backend = WGSLBackend.Create config :> Compiler.Backend
 
-            let cModule =
-                module_
-                |> ModuleCompiler.compile backend
-                |> SamplerSplitter.splitTexturesAndSamplers
-
-            Assemble.assemble config cModule
+            module_
+            |> ModuleCompiler.compile backend
+            |> Assemble.assemble config

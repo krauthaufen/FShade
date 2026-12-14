@@ -4,7 +4,6 @@
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
-    <GenerateProgramFile>false</GenerateProgramFile>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <OutputPath>..\..\..\bin\Debug\</OutputPath>
@@ -13,9 +12,25 @@
     <OutputPath>..\..\..\bin\Release\</OutputPath>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="Validator.fs" />
+    <Compile Include="TestUtilities.fs" />
+    <Compile Include="SimpleTests.fs" />
+    <Compile Include="StructsAndClasses.fs" />
+    <Compile Include="Loops.fs" />
+    <Compile Include="Intrinsics.fs" />
+    <Compile Include="Color.fs" />
+    <Compile Include="Samplers.fs" />
+    <Compile Include="DataTypes.fs" />
+    <Compile Include="StorageAccess.fs" />
+    <Compile Include="MemoryOrdering.fs" />
+    <Compile Include="InlineRefParameters.fs" />
+    <Compile Include="SharedMemory.fs" />
+    <Compile Include="Specialization.fs" />
+    <Compile Include="HelperFunctions.fs" />
+    <Compile Include="GenericFunctions.fs" />
+    <Compile Include="Regressions.fs" />
     <Compile Include="Shaders.fs" />
     <Compile Include="Tests.fs" />
-    <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Libs\FShade.Core\FShade.Core.fsproj" />

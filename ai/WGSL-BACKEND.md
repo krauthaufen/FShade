@@ -4,9 +4,10 @@
 source plus a reflected interface that a WebGPU host can bind without parsing
 the shader text.
 
-It is a second backend next to `FShade.GLSL`. It reuses the imperative lowering
-(`ModuleCompiler.compile`), the sampler-splitting pass and the GLSL intrinsic
-table, and only replaces assembly (types, layout, statements, entry points).
+It is a second backend next to `FShade.GLSL` and does not depend on it: it
+shares the imperative lowering (`ModuleCompiler.compile`) and has its own types,
+intrinsic table, sampler handling and assembler. Backend-neutral helpers live in
+`FShade.Imperative` (e.g. `MethodTable`).
 
 ## Entry Points
 
@@ -24,15 +25,12 @@ shader.iface         // bindings, offsets, vertex attributes
 ```
 
 `ModuleCompiler.compileWGSL` (`src/Libs/FShade.WGSL/Backends.fs`) runs
-`ModuleCompiler.compile` with a `Compiler.Backend` that maps .NET methods to the
-GLSL intrinsic table, then `SamplerSplitter.splitTexturesAndSamplers` (WGSL
-requires separate `texture_*` and `sampler` bindings), then `Assemble.assemble`.
+`ModuleCompiler.compile` with the WGSL `Compiler.Backend` and then
+`Assemble.assemble`.
 
-Because the GLSL intrinsic table is reused, every Aardvark/F# function already
-supported by the GLSL backend is recognised. Names that differ in WGSL
-(`inversesqrt` -> `inverseSqrt`, `dFdx` -> `dpdx`, `isnan` -> `isNan`, ...) are
-translated in `src/Libs/FShade.WGSL/Intrinsics.fs`; anything without a WGSL
-equivalent fails at compile time with an explicit message.
+Features that WGSL / WebGPU does not have raise `WGSLUnsupportedException`
+(a `NotSupportedException`) with a message naming the construct. Any other
+exception is a bug in the backend.
 
 ## Bindings
 
@@ -44,11 +42,14 @@ assigned deterministically in this order:
 3. textures
 4. samplers
 
-Each texture and sampler gets its own binding: a `sampler2d` named `DiffuseTexture`
-becomes `DiffuseTextureTEX` and `DiffuseTextureSAM`. Sampler arrays are not
-supported yet.
+WGSL has no combined samplers. A sampler `sam` becomes the two bindings
+`samTexture` and `samSampler`; the interface links them to each other and to the
+FShade texture name and `SamplerState`. Sampler-typed function parameters are
+passed as a texture and a sampler argument. Arrays of samplers are rejected
+(WebGPU has no binding arrays).
 
 Loose uniforms (no scope) are grouped into a synthetic buffer named `Uniforms`.
+`bool` uniforms are stored as `u32` (0 / 1), since `bool` is not host-shareable.
 
 ## Compute Shaders
 
@@ -73,12 +74,12 @@ let wgslShader =
   attribute or the `maxLocalSize` argument). A module cannot mix entry points
   with different workgroup sizes.
 - WGSL exposes the compute builtins as entry-point parameters. The backend
-  declares `var<private>` globals (`cs_global_id`, `cs_local_id`,
-  `cs_local_index`, `cs_workgroup_id`, `cs_num_workgroups`) and copies the
+  declares `var<private>` globals (`wgsl_global_id`, `wgsl_local_id`,
+  `wgsl_local_index`, `wgsl_workgroup_id`, `wgsl_num_workgroups`) and copies the
   parameters into them at the top of the entry point, so helper functions can
   read the builtins too.
 - `getWorkGroupSize()` reads the module-level
-  `const cs_workgroup_size = vec3<i32>(X, Y, Z);`.
+  `const wgsl_workgroup_size = vec3<i32>(X, Y, Z);`.
 - `barrier()` becomes `workgroupBarrier()`.
 - `allocateShared<'a> n` becomes `var<workgroup> name: array<T, n>;` and
   `allocateSharedValue<'a>()` becomes `var<workgroup> name: T;` (compute only).
@@ -104,10 +105,11 @@ type WGSLShaderInterface =
 |-------|---------|
 | `stages` | per entry point: `stage`, `entry` (e.g. `vs_main`), `inputs`, `outputs` |
 | `uniformBuffers` | `group`, `binding`, `name` (struct), `varName`, `scope`, `fields`, `size` |
-| `WGSLBufferField` | `name`, `ctype`, `offset`, `size` — use `offset` to upload |
+| `WGSLBufferField` | `name`, `ctype`, `typeName`, `offset`, `size` — use `offset` to upload |
 | `storageBuffers` | `group`, `binding`, `name`, `typeName`, `access` (`read`/`read_write`) |
-| `textures` / `samplers` | `group`, `binding`, `name`, `typeName` |
-| `inputs` / `outputs` | `name`, `semantic`, `location`, `typeName`, `ctype` |
+| `textures` | `group`, `binding`, `name`, `typeName`, `sampler` (binding name of its sampler), `texture` (FShade texture name) |
+| `samplers` | `group`, `binding`, `name`, `typeName`, `sampler` (FShade sampler name), `state` (`SamplerState`) |
+| `inputs` / `outputs` | `name`, `semantic`, `location`, `typeName`, `ctype`, `interpolation` |
 
 **Uniform field order is alphabetical** (`CUniform.mergeMany` sorts by name), so
 the host must use `offset` rather than assuming declaration order. Offsets follow
@@ -116,11 +118,15 @@ the WGSL layout rules (`f32` 4/4, `vec2` 8/8, `vec3` 12/16, `vec4` 16/16,
 
 Arrays in the **uniform** address space must have an element stride that is a
 multiple of 16 bytes. Violations are reported with the member path at compile
-time. Storage buffers have no such restriction.
+time. Storage buffers have no such restriction. Struct members of uniform
+buffers are emitted with `@align(16) @size(n)`, as the uniform address space
+requires; the reflected offsets include that padding.
 
 ## Generated Code Shape
 
 ```wgsl
+diagnostic(off, derivative_uniformity);
+
 struct GlobalsData {
     bottom: vec4<f32>,
     top: vec4<f32>,
@@ -130,84 +136,116 @@ struct GlobalsData {
 struct vs_main_input {
     @location(0) Positions: vec4<f32>,
 };
+
 struct vs_main_output {
     @builtin(position) Positions: vec4<f32>,
     @location(0) TexCoord: vec2<f32>,
 };
 
 @vertex
-fn vs_main(input: vs_main_input) -> vs_main_output {
-    var output: vs_main_output;
-    output.Positions = input.Positions;
-    output.TexCoord = ((input.Positions.xy * 0.5) + vec2<f32>(0.5, 0.5));
-    return output;
+fn vs_main(wgsl_in: vs_main_input) -> vs_main_output {
+    var wgsl_out: vs_main_output;
+    wgsl_out.Positions = wgsl_in.Positions;
+    wgsl_out.TexCoord = ((wgsl_in.Positions.xy * 0.5) + vec2<f32>(0.5, 0.5));
+    return wgsl_out;
 }
 
-struct fs_main_input { @location(0) TexCoord: vec2<f32>, };
-struct fs_main_output { @location(0) Colors: vec4<f32>, };
+struct fs_main_input {
+    @location(0) TexCoord: vec2<f32>,
+};
+
+struct fs_main_output {
+    @location(0) Colors: vec4<f32>,
+};
 
 @fragment
-fn fs_main(input: fs_main_input) -> fs_main_output {
-    var output: fs_main_output;
-    var t: f32 = clamp(input.TexCoord.y, 0.0, 1.0);
-    output.Colors = ((globals.bottom * (1.0 - t)) + (globals.top * t));
-    return output;
+fn fs_main(wgsl_in: fs_main_input) -> fs_main_output {
+    var wgsl_out: fs_main_output;
+    var t: f32 = clamp(wgsl_in.TexCoord.y, 0.0, 1.0);
+    wgsl_out.Colors = ((globals.bottom * (1.0 - t)) + (globals.top * t));
+    return wgsl_out;
 }
 ```
 
-- Entry points are named `<stage-prefix>_<entryName>` (`vs_main`, `fs_main`) and
-  their structs `<entry>_input` / `<entry>_output`, so several stages can share
-  one module.
-- `CEntryDef` outputs become struct fields; `CWriteOutput` assigns to a mutable
-  `var output` that is returned at the end (an explicit early `return` is
-  preserved).
+- Entry points are named `<stage-prefix>_<entryName>` (`vs_main`, `fs_main`,
+  `cs_main`) and their structs `<entry>_input` / `<entry>_output`, so several
+  stages can share one module.
+- Everything the backend introduces is prefixed `wgsl_` (`wgsl_in`, `wgsl_out`,
+  temporaries `wgsl_tN`, helper functions such as `wgsl_inverse4`). User names
+  starting with `wgsl_` and WGSL keywords are escaped, so they cannot collide.
+- Fragment input locations are taken from the vertex outputs with the same
+  semantic, so the stages always agree. Integer varyings get
+  `@interpolate(flat)`; FShade interpolation modes are translated.
 - Helper functions become ordinary `fn`s. FShade `ref`/`out` parameters become
-  `ptr<function, T>` parameters, call sites pass `&x`, and accesses are emitted
-  as `(*x)`.
+  `ptr<function, T>` parameters. WGSL only accepts pointers to whole local
+  variables, so any other argument (a buffer element, a vector component, a
+  parameter) is copied into a temporary and written back after the call, which
+  is what GLSL's `inout` does. Parameters that a function modifies are copied
+  into a local `var` (WGSL parameters are immutable).
+- WGSL has no conditional expression. `if a then b else c` becomes `select`
+  only when both sides are free of calls and of scalar or vector type;
+  otherwise the condition is hoisted into an `if` statement, so side effects
+  happen only in the taken branch. `&&` / `||` with calls on the right-hand
+  side are hoisted the same way.
+- Implicit-LOD sampling (`textureSample`) only exists in fragment shaders. In
+  code that is reachable from another stage it is emitted as
+  `textureSampleLevel(..., 0.0)`. `diagnostic(off, derivative_uniformity)`
+  allows sampling inside non-uniform control flow, as GLSL does.
 
 ## Type Mapping
 
 | FShade / .NET | WGSL |
 |---------------|------|
-| `bool` | `bool` |
+| `bool` | `bool` (`u32` inside buffers) |
 | `int32` / `uint32` | `i32` / `u32` |
 | `float32` | `f32` |
 | `V2f` / `V3f` / `V4f` (and colors) | `vec2<f32>` / `vec3<f32>` / `vec4<f32>` |
-| `M44f` etc. | `matCxR<f32>` (`C` = columns) |
+| `M44f` etc. | `matCxR<f32>`, where a WGSL column holds an FShade row |
 | `Arr<N<n>,T>` / fixed arrays | `array<T, N>` |
 | `.NET` array (`CPointer`) | `array<T>` (storage buffers only) |
 | record / tuple / union | `struct` (union tag included) |
 | `Sampler2d` etc. | `texture_2d<f32>` + `sampler` |
-| `Sampler2dShadow` | `texture_depth_2d` + `sampler_comparison` |
+| `Sampler2dShadow` etc. | `texture_depth_2d` + `sampler_comparison` |
+| `IntSampler2d` etc. | `texture_2d<i32>` (load only, WGSL cannot sample integer textures) |
 
-8/16/64-bit numeric types, `bool` in buffers, storage images and matrix-to-matrix
-conversions are rejected with an explicit message (WebGPU has no such types).
+8/16/64-bit numeric types (including `double` and byte colors), 1D-array and
+3D-shadow samplers, storage images and matrices or booleans as varyings are
+rejected with an explicit message (WGSL has no such types).
 
 ## Intrinsics
 
-- Simple GLSL names are reused (`sin`, `mix`, `smoothstep`, `determinant`, ...).
-- Renames: `inversesqrt` -> `inverseSqrt`, `dFdx`/`dFdy` (+ `Fine`/`Coarse`) ->
-  `dpdx`/`dpdy` (+ `Fine`/`Coarse`), `isnan`/`isinf` -> `isNan`/`isInf`,
-  `faceforward` -> `faceForward`.
-- `atan` with two arguments becomes `atan2`.
-- GLSL templates (`"clamp({0}, 0, 1)"`) are substituted and emitted; templates
-  containing GLSL-only constructors (`ivec*`, `vec*`, `gl_*`) are rejected.
-- Texture functions: `texture` -> `textureSample`, `textureLod` ->
-  `textureSampleLevel`, `textureGrad` -> `textureSampleGrad`, `texelFetch` ->
-  `textureLoad`, `textureSize` -> `textureDimensions`, `textureSamples` ->
-  `textureNumSamples`, `textureQueryLevels` -> `textureNumLevels`.
-- `discard` becomes the WGSL `discard;` statement.
-- `mod` on floats is emitted as `a - b * floor(a / b)` to keep GLSL's floored
-  semantics (`%` truncates in WGSL).
+`src/Libs/FShade.WGSL/Intrinsics.fs` maps .NET methods to *operations*
+(`"clamp"`, `"pow"`, `"inverse"`, ...), not to text. `Emit.emitOperation` in
+`Assembler.fs` produces the WGSL for an operation from the argument types,
+because WGSL has neither implicit conversions nor scalar/vector overloads:
+
+- scalar arguments of vector builtins are splatted (`clamp(v, vec3<f32>(0.0), ...)`),
+  integer arguments of float builtins are converted;
+- vector `=` / `<>` become `all(a == b)` / `any(a != b)`, matrices use a
+  generated comparison helper;
+- shift amounts are converted to `u32`, `textureDimensions` and friends back to
+  `i32`;
+- `mod` on floats is emitted as `a - b * floor(a / b)` (`%` truncates in WGSL);
+- infinity and NaN, which WGSL rejects as constant expressions, come from
+  helper functions;
+- functions WGSL lacks (`inverse`, `cbrt`, `isNaN`, `isInfinity`, matrix
+  resizing, ...) are emitted as helper functions at the end of the module.
+
+Texture methods are translated per method (`Sample`, `SampleLevel`,
+`SampleGrad`, `SampleOffset`, bias, `Gather`, `Read`, `Size`, `MipMapLevels`,
+shadow comparison, array layers).
+
+`[<WGSLIntrinsic("fn({0}, {1})")>]` on a function inlines a WGSL expression,
+like `GLSLIntrinsic` does for GLSL.
 
 ## Matrix Convention
 
-The backend uses the same convention as `glsl430` (`reverseMatrixLogic = true`):
-Aardvark matrices are row-major and are uploaded unchanged. Consequently matrix
-products swap their operands (`l * r` becomes `(r * l)`), matrix element access
-is `m[row][col]`, `CMatrixFromRows` is emitted directly and `CMatrixFromCols`
-wraps a `transpose`. This makes a `M44f` upload byte-compatible with
-`mat4x4<f32>`.
+Aardvark matrices are row-major and are uploaded unchanged, so the WGSL matrix
+is the transpose of the FShade one: an `M34f` (3 rows, 4 columns) is a
+`mat3x4<f32>` and `M44f` is byte-compatible with `mat4x4<f32>`. The backend
+compensates in the code: `m * v` is emitted as `v * m`, matrix products swap
+their operands, `m.[r, c]` is `m[r][c]`, `FromRows` is the WGSL constructor and
+`FromCols` adds a `transpose`.
 
 ## Builtins
 
@@ -222,8 +260,11 @@ wraps a `transpose`. This makes a `M44f` upload byte-compatible with
 | `SampleMask` | fragment in/out | `@builtin(sample_mask)` |
 | `Depth` | fragment output | `@builtin(frag_depth)` |
 
-Everything else is a `@location(n)` varying. Input/output locations are assigned
-in declaration order (outputs honour `ParameterDecoration.Slot`).
+Everything else is a `@location(n)` varying. Vertex input and fragment output
+locations are assigned in declaration order (outputs honour
+`ParameterDecoration.Slot`). `PointSize` is dropped (WebGPU points are always
+one pixel); `ClipDistance`, `PrimitiveId`, `Layer` and `ViewportIndex` are
+rejected.
 
 ## Stages WebGPU Does Not Have
 
@@ -245,36 +286,50 @@ for either stage.
 
 ## Limitations
 
-- Only **vertex**, **fragment** and **compute** stages. This is a WebGPU
-  restriction, not a missing feature: WGSL has no geometry or tessellation
-  stages, and the raytracing proposals are not shipped.
-- Atomics (`Atomic.*`) are not translated yet.
-- No storage images (`Image2d<...>`), no `Debug.Printf`.
-- Array/cube-array textures cannot be sampled yet (WGSL wants the array index as
-  a separate argument; the GLSL intrinsic packs it into the coordinate).
-- Uniform arrays with a non-16-byte element stride are rejected (WGSL rule).
-- `EffectConfig` output slots still have to be supplied by the caller, exactly
-  like the GLSL backend.
+Rejected with `WGSLUnsupportedException`:
+
+- Geometry, tessellation and raytracing stages (not part of WebGPU).
+- 8/16/64-bit numeric types, `double`.
+- Atomics (`Atomic.*`), storage images (`Image2d<...>`), `Debug.Printf`.
+- Arrays of samplers; sampling integer textures; sampler kinds without a WGSL
+  texture type.
+- Uniform arrays with a non-16-byte element stride.
+- Writable storage buffers used by a vertex shader.
+- Matrices and booleans as varyings.
+
+`EffectConfig` output slots have to be supplied by the caller, exactly like for
+the GLSL backend.
 
 ## Validation
 
-The test project writes every compiled module to `/tmp/wgsl` and the generated
-modules have been validated with Deno's WebGPU implementation:
+`src/Tests/FShade.WGSL.Tests` validates every generated module with Dawn
+(Tint), the implementation Chromium ships. `WGSLValidator` (`Validator.fs`)
+keeps one Node process running (`validator/validate.mjs`, npm package
+`webgpu`, Dawn's null backend, so no GPU is needed) and for each shader
 
-```ts
-const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
-const module = device.createShaderModule({ code });
-console.log((await module.getCompilationInfo()).messages);
+1. creates the shader module and collects the compilation messages,
+2. creates the render or compute pipeline, which also checks that the stages
+   fit together (varying locations and types, bindings, workgroup size).
+
+```bash
+dotnet test src/Tests/FShade.WGSL.Tests/FShade.WGSL.Tests.fsproj
 ```
 
-`dotnet test src/Tests/FShade.WGSL.Tests` compiles the sample shaders (graphics
-and compute) and checks the emitted constructs; Deno validation is an extra
-manual step (no CI dependency).
+Node.js and npm are required; the first run installs the validator with
+`npm ci`. `FSHADE_WGSL_VALIDATOR=off` skips validation.
+
+- `WGSL.shouldCompile` / `WGSL.shouldCompileCompute` (`TestUtilities.fs`):
+  compile and validate.
+- `WGSL.shouldBeUnsupported` / `WGSL.shouldBeUnsupportedCompute`: the backend
+  must reject the shader with `WGSLUnsupportedException`.
+- `Regressions.fs`: shaders the first version of the backend got wrong.
+- The other test files are independent copies of the GLSL tests (32-bit types
+  only), validated with Dawn instead of glslang.
 
 **Source Files:**
-- `src/Libs/FShade.WGSL/Keywords.fs` (reserved words, identifier mangling)
+- `src/Libs/FShade.WGSL/Keywords.fs` (reserved words, identifier mangling, `WGSLUnsupportedException`)
 - `src/Libs/FShade.WGSL/Types.fs` (`WGSLType`, layout, interface records)
-- `src/Libs/FShade.WGSL/Intrinsics.fs` (GLSL -> WGSL intrinsic names)
+- `src/Libs/FShade.WGSL/Intrinsics.fs` (.NET method -> WGSL operation table, sampler types)
 - `src/Libs/FShade.WGSL/Assembler.fs` (bindings, statements, expressions, entries)
 - `src/Libs/FShade.WGSL/Backends.fs` (`WGSLBackend`, `wgsl`, `ModuleCompiler.compileWGSL`)
-- `src/Tests/FShade.WGSL.Tests/` (sample shaders and compile tests)
+- `src/Tests/FShade.WGSL.Tests/` (tests, Dawn validator)

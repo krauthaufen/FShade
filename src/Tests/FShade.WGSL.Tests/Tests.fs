@@ -1,4 +1,4 @@
-namespace FShade.Tests.WGSL
+namespace FShade.Tests
 
 #nowarn "4321"
 
@@ -12,51 +12,23 @@ open FShade
 open FShade.Imperative
 open FShade.WGSL
 
-module Setup =
-    let run () =
-        Aardvark.Init()
-        Effect.clearCaches()
+module private Compile =
 
-module Compile =
-
-    let private outputs = Map.ofList [ "Colors", (typeof<V4f>, 0) ]
-
-    /// Compiles the two effects into one WGSL module and drops the source in
-    /// /tmp/wgsl so it can be fed to a validator (Deno/naga) or inspected.
-    let run (name : string) (vertex : Effect) (fragment : Effect) : WGSLShader =
-        Setup.run ()
-
-        let effect = Effect.compose [ vertex; fragment ]
-
-        let module_ =
-            effect
-            |> Effect.toModule {
-                depthRange     = Range1f(-1.0f, 1.0f)
-                flipHandedness = false
-                lastStage      = ShaderStage.Fragment
-                outputs        = outputs
-            }
-
-        let shader = module_ |> ModuleCompiler.compileWGSL wgsl
-
-        Directory.CreateDirectory "/tmp/wgsl" |> ignore
-        File.WriteAllText(Path.Combine("/tmp/wgsl", name + ".wgsl"), shader.code)
-
+    /// Compiles the two effects into one WGSL module and validates it.
+    let run (_name : string) (vertex : Effect) (fragment : Effect) : WGSLShader =
+        Setup.Run()
+        let shader = WGSL.compileWithOutputs [ "Colors", typeof<V4f> ] [ vertex; fragment ]
+        WGSL.shouldBeValid shader
         shader
 
     /// Same as `run`, but for a single compute shader.
-    let runCompute (name : string) (shader : ComputeShader) : WGSLShader =
-        Setup.run ()
-
-        let module_ = ComputeShader.toModule shader
-        let shader = module_ |> ModuleCompiler.compileWGSL wgsl
-
-        Directory.CreateDirectory "/tmp/wgsl" |> ignore
-        File.WriteAllText(Path.Combine("/tmp/wgsl", name + ".wgsl"), shader.code)
-
+    let runCompute (_name : string) (shader : ComputeShader) : WGSLShader =
+        Setup.Run()
+        let shader = WGSL.compileCompute shader
+        WGSL.shouldBeValid shader
         shader
 
-module Tests =
+module BackendTests =
 
     [<Test>]
     let ``gradient`` () =
@@ -193,7 +165,7 @@ module ComputeTests =
         StringAssert.Contains("@builtin(global_invocation_id)", shader.code)
         StringAssert.Contains("var<storage, read_write> dst", shader.code)
         StringAssert.Contains("var<storage, read> src", shader.code)
-        StringAssert.Contains("cs_global_id = cs_global_id_in;", shader.code)
+        StringAssert.Contains("wgsl_global_id = wgsl_global_id_in;", shader.code)
 
         Assert.AreEqual(2, shader.iface.storageBuffers.Length)
         let dst = shader.iface.storageBuffers |> List.find (fun b -> b.name = "dst")
@@ -203,13 +175,13 @@ module ComputeTests =
     let ``compute helper uses builtins`` () =
         let shader = run "computeHelper" (ComputeShader.ofFunction (V3i 64) Shaders.computeHelper)
 
-        StringAssert.Contains("cs_global_id", shader.code)
+        StringAssert.Contains("wgsl_global_id", shader.code)
 
     [<Test>]
     let ``compute workgroup size`` () =
         let shader = run "computeWorkgroup" (ComputeShader.ofFunction V3i.MaxValue Shaders.computeWorkgroup)
 
-        StringAssert.Contains("const cs_workgroup_size = vec3<i32>(4, 2, 1);", shader.code)
+        StringAssert.Contains("const wgsl_workgroup_size = vec3<i32>(4, 2, 1);", shader.code)
 
     [<Test>]
     let ``compute shared memory and barrier`` () =
@@ -237,12 +209,12 @@ module UnsupportedStageTests =
         }
 
     let private expectFailure (module_ : Module) (expected : string) =
-        let exn = Assert.Throws(fun () -> ModuleCompiler.compileWGSL wgsl module_ |> ignore)
+        let exn = Assert.Throws<WGSLUnsupportedException>(fun () -> ModuleCompiler.compileWGSL wgsl module_ |> ignore)
         StringAssert.Contains(expected, exn.Message)
 
     [<Test>]
     let ``geometry stage is rejected with an explanation`` () =
-        Setup.run ()
+        Setup.Run()
 
         let effect =
             Effect.compose [
@@ -255,7 +227,7 @@ module UnsupportedStageTests =
 
     [<Test>]
     let ``tessellation stages are rejected with an explanation`` () =
-        Setup.run ()
+        Setup.Run()
 
         let effect =
             Effect.compose [
@@ -268,7 +240,7 @@ module UnsupportedStageTests =
 
     [<Test>]
     let ``raytracing stages are rejected with an explanation`` () =
-        Setup.run ()
+        Setup.Run()
 
         let effect =
             raytracingEffect {

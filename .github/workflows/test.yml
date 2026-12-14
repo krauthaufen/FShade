@@ -48,6 +48,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-paket-
 
+      # The WGSL tests validate the generated code with Dawn (npm package `webgpu`).
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Restore Tools
         run: dotnet tool restore
 

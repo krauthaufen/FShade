@@ -23,7 +23,6 @@
   <ItemGroup>
     <ProjectReference Include="..\FShade.Core\FShade.Core.fsproj" />
     <ProjectReference Include="..\FShade.Imperative\FShade.Imperative.fsproj" />
-    <ProjectReference Include="..\FShade.GLSL\FShade.GLSL.fsproj" />
   </ItemGroup>
   <Import Project="..\..\..\.paket\Paket.Restore.targets" />
 </Project>

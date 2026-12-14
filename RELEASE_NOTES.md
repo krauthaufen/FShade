@@ -1,7 +1,4 @@
-- [WGSL] Fix entry points without inputs emitting `fn fs_main -> ...` instead of `fn fs_main() -> ...`
-- [WGSL] Reject geometry, tessellation and raytracing stages with actionable diagnostics: WebGPU has no such stages, so the message points to the compute-based alternative instead of emitting invalid WGSL
-- [WGSL] Add compute shader support to `FShade.WGSL`: `@compute` entry points with `@workgroup_size`, the compute builtins (`getGlobalId`, `getLocalId`, `getLocalIndex`, `getWorkGroupId`, `getWorkGroupSize`, `getWorkGroupCount`), `barrier()` and `allocateShared` workgroup memory
-- [WGSL] Add `FShade.WGSL` backend: `ModuleCompiler.compileWGSL` compiles vertex/fragment effects to WGSL plus a reflected interface (bindings, uniform offsets, vertex attributes) for WebGPU
+- [WGSL] Add `FShade.WGSL` backend: `ModuleCompiler.compileWGSL` compiles vertex, fragment and compute shaders to WGSL plus a reflected interface for WebGPU
 
 ### 5.7.22
 - Support `inline` utility functions with SRTP constraints (e.g. generic `x + y`, `GenericOne`, member constraints)

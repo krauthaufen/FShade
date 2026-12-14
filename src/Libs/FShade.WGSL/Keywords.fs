@@ -4,6 +4,17 @@ open System
 open System.Text
 open System.Collections.Generic
 
+/// Raised when a shader uses a feature that WGSL / WebGPU does not provide
+/// (as opposed to an internal error of the backend).
+type WGSLUnsupportedException(message : string) =
+    inherit NotSupportedException(message)
+
+[<AutoOpen>]
+module internal Errors =
+    /// Fails because WGSL / WebGPU lacks the requested feature.
+    let unsupported fmt =
+        Printf.kprintf (fun s -> raise (WGSLUnsupportedException("[WGSL] " + s))) fmt
+
 /// Identifier handling for WGSL.
 ///
 /// WGSL has a comparatively large reserved-word set (keywords plus words reserved
@@ -86,5 +97,6 @@ module Keywords =
         // WGSL forbids identifiers containing two consecutive underscores.
         while s.Contains "__" do s <- s.Replace("__", "_")
         if s.StartsWith "_" && s.Length > 1 && Char.IsDigit s.[1] then s <- "_x" + s.Substring 1
-        if isReserved s then s <- "_" + s
+        // `wgsl_` is the prefix of every name the backend introduces itself.
+        if isReserved s || s.StartsWith "wgsl_" then s <- "_" + s
         s

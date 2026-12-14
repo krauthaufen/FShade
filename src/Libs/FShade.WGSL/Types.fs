@@ -4,7 +4,6 @@ open System
 
 open FShade
 open FShade.Imperative
-open FShade.GLSL
 
 /// The scalar component types WGSL can express on the wire.
 [<RequireQualifiedAccess>]
@@ -14,17 +13,39 @@ type WGSLScalar =
     | U32
     | Bool
 
+/// A WGSL texture type.
+type WGSLTextureType =
+    {
+        dimension  : SamplerDimension
+        isArray    : bool
+        /// Depth texture (sampled with a comparison sampler).
+        isShadow   : bool
+        isMS       : bool
+        sampleType : WGSLScalar
+    }
+
+/// Tag of the intrinsic type that represents one of FShade's (combined)
+/// samplers. WGSL has no combined samplers, so each one becomes a texture
+/// binding plus a sampler binding.
+type WGSLSamplerType =
+    {
+        texture : WGSLTextureType
+    }
+
 /// A WGSL type together with the information needed to compute host-side
 /// buffer layouts. `Struct` carries its fields so that sizes/offsets can be
 /// computed without looking anything up.
 type WGSLType =
     | Scalar of WGSLScalar
     | Vector of dim : int * elem : WGSLScalar
+    /// `mat{cols}x{rows}<f32>`, in WGSL terms.
     | Matrix of cols : int * rows : int
     | Array of element : WGSLType * length : int option
     | Struct of name : string * fields : (string * WGSLType) list
-    | Texture of GLSLTextureType
+    | Texture of WGSLTextureType
     | Sampler of isComparison : bool
+    /// An FShade sampler: a texture and a sampler binding.
+    | CombinedSampler of WGSLTextureType
     | Void
 
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
@@ -37,12 +58,8 @@ module WGSLType =
         | WGSLScalar.U32 -> "u32"
         | WGSLScalar.Bool -> "bool"
 
-    let private textureName (t : GLSLTextureType) =
-        let valueType =
-            match t.valueType with
-            | GLSLType.Int(true, _)  -> "i32"
-            | GLSLType.Int(false, _) -> "u32"
-            | _                      -> "f32"
+    let private textureName (t : WGSLTextureType) =
+        let sampleType = scalarName t.sampleType
 
         if t.isShadow then
             match t.dimension, t.isArray, t.isMS with
@@ -50,18 +67,18 @@ module WGSLType =
             | SamplerDimension.Sampler2d, true,  false -> "texture_depth_2d_array"
             | SamplerDimension.SamplerCube, false, false -> "texture_depth_cube"
             | SamplerDimension.SamplerCube, true, false -> "texture_depth_cube_array"
-            | SamplerDimension.Sampler2d, _, true -> "texture_depth_multisampled_2d"
-            | d, a, m -> failwithf "[WGSL] unsupported shadow sampler (%A, array = %b, ms = %b)" d a m
+            | SamplerDimension.Sampler2d, false, true -> "texture_depth_multisampled_2d"
+            | d, a, m -> unsupported "shadow samplers of this kind do not exist in WGSL (%A, array = %b, multisampled = %b)" d a m
         else
             match t.dimension, t.isArray, t.isMS with
-            | SamplerDimension.Sampler1d, false, false -> sprintf "texture_1d<%s>" valueType
-            | SamplerDimension.Sampler2d, false, false -> sprintf "texture_2d<%s>" valueType
-            | SamplerDimension.Sampler2d, true,  false -> sprintf "texture_2d_array<%s>" valueType
-            | SamplerDimension.Sampler2d, false, true  -> sprintf "texture_multisampled_2d<%s>" valueType
-            | SamplerDimension.Sampler3d, false, false -> sprintf "texture_3d<%s>" valueType
-            | SamplerDimension.SamplerCube, false, false -> sprintf "texture_cube<%s>" valueType
-            | SamplerDimension.SamplerCube, true, false -> sprintf "texture_cube_array<%s>" valueType
-            | d, a, m -> failwithf "[WGSL] unsupported sampler (%A, array = %b, ms = %b)" d a m
+            | SamplerDimension.Sampler1d, false, false -> sprintf "texture_1d<%s>" sampleType
+            | SamplerDimension.Sampler2d, false, false -> sprintf "texture_2d<%s>" sampleType
+            | SamplerDimension.Sampler2d, true,  false -> sprintf "texture_2d_array<%s>" sampleType
+            | SamplerDimension.Sampler2d, false, true  -> sprintf "texture_multisampled_2d<%s>" sampleType
+            | SamplerDimension.Sampler3d, false, false -> sprintf "texture_3d<%s>" sampleType
+            | SamplerDimension.SamplerCube, false, false -> sprintf "texture_cube<%s>" sampleType
+            | SamplerDimension.SamplerCube, true, false -> sprintf "texture_cube_array<%s>" sampleType
+            | d, a, m -> unsupported "samplers of this kind do not exist in WGSL (%A, array = %b, multisampled = %b)" d a m
 
     /// The WGSL spelling of a type.
     let rec name (t : WGSLType) =
@@ -75,6 +92,7 @@ module WGSLType =
         | Texture t -> textureName t
         | Sampler true -> "sampler_comparison"
         | Sampler false -> "sampler"
+        | CombinedSampler _ -> failwith "[WGSL] internal error: combined samplers have no WGSL type"
         | Void -> "void"
 
     let private roundUp (alignment : int) (value : int) =
@@ -83,11 +101,13 @@ module WGSLType =
 
     /// (size, alignment) following the WGSL address-space layout rules.
     /// Arrays are laid out with a stride of roundUp(align, size), which is what
-    /// WGSL does for both uniform and storage address spaces.
+    /// WGSL does for both uniform and storage address spaces. Struct-typed
+    /// members are always aligned and padded to 16 bytes (see `memberLayout`).
     let rec sizeAlign (t : WGSLType) : int * int =
         match t with
         | Scalar (WGSLScalar.F32 | WGSLScalar.I32 | WGSLScalar.U32) -> 4, 4
-        | Scalar WGSLScalar.Bool -> failwith "[WGSL] bool is not host-shareable"
+        | Scalar WGSLScalar.Bool | Vector(_, WGSLScalar.Bool) ->
+            unsupported "bool is not host-shareable in WGSL: use an integer in buffers"
         | Vector(d, _) ->
             match d with
             | 2 -> 8, 8
@@ -103,17 +123,36 @@ module WGSLType =
             let stride = roundUp a s
             stride * n, a
         | Array(_, None) ->
-            failwith "[WGSL] runtime-sized array has no static size"
+            unsupported "a runtime-sized array has no static size: it is only valid as a storage buffer"
         | Struct(_, fields) ->
             let mutable offset = 0
             let mutable alignment = 1
             for (_, ft) in fields do
-                let s, a = sizeAlign ft
+                let s, a = memberLayout ft
                 alignment <- max alignment a
                 offset <- roundUp a offset + s
             roundUp alignment offset, alignment
-        | Texture _ | Sampler _ -> failwith "[WGSL] opaque types are not host-shareable"
+        | Texture _ | Sampler _ | CombinedSampler _ -> unsupported "textures and samplers cannot be stored in buffers or structs"
         | Void -> 0, 1
+
+    /// (size, alignment) of a struct member. The uniform address space
+    /// requires nested structs to be aligned to 16 bytes and to occupy a
+    /// multiple of 16 bytes; the backend emits `@align(16) @size(n)` for every
+    /// struct-typed member so that one struct definition works everywhere.
+    and memberLayout (t : WGSLType) : int * int =
+        match t with
+        | Struct _ ->
+            let s, a = sizeAlign t
+            roundUp 16 s, max 16 a
+        | _ -> sizeAlign t
+
+    /// The attributes a struct member of the given type needs (see `memberLayout`).
+    let memberAttributes (t : WGSLType) =
+        match t with
+        | Struct _ ->
+            let s, a = memberLayout t
+            sprintf "@align(%d) @size(%d) " a s
+        | _ -> ""
 
     let size (t : WGSLType) = fst (sizeAlign t)
     let align (t : WGSLType) = snd (sizeAlign t)
@@ -122,56 +161,43 @@ module WGSLType =
     let structFields (fields : (string * WGSLType) list) =
         let mutable cursor = 0
         fields |> List.map (fun (n, ft) ->
-            let s, a = sizeAlign ft
+            let s, a = memberLayout ft
             let offset = roundUp a cursor
             let field = (n, ft, offset, s)
             cursor <- offset + s
             field
         )
 
-    let rec private scalarOfCType (t : CType) =
+    let private scalarOfCType (t : CType) =
         match t with
         | CType.CFloat 32 -> WGSLScalar.F32
         | CType.CInt(true, 32) -> WGSLScalar.I32
         | CType.CInt(false, 32) -> WGSLScalar.U32
         | CType.CBool -> WGSLScalar.Bool
-        | _ -> failwithf "[WGSL] unsupported scalar type %A (only f32/i32/u32/bool are available)" t
+        | CType.CFloat _ -> unsupported "WGSL has 32-bit floats only (%A): use float32 types in shaders" t
+        | CType.CInt _ -> unsupported "WGSL has 32-bit integers only (%A)" t
+        | _ -> failwithf "[WGSL] invalid scalar type %A" t
 
     let rec ofCType (t : CType) : WGSLType =
         match t with
-        | CType.CBool -> Scalar WGSLScalar.Bool
+        | CType.CBool | CType.CInt _ | CType.CFloat _ -> Scalar (scalarOfCType t)
         | CType.CVoid -> Void
-        | CType.CInt(signed, 32) -> Scalar (if signed then WGSLScalar.I32 else WGSLScalar.U32)
-        | CType.CInt _ -> failwithf "[WGSL] unsupported integer width in %A (WGSL has 32-bit integers only)" t
-        | CType.CFloat 32 -> Scalar WGSLScalar.F32
-        | CType.CFloat _ -> failwithf "[WGSL] unsupported float width in %A (WebGPU exposes f32 only)" t
         | CType.CColor(et, d) | CType.CVector(et, d) -> Vector(d, scalarOfCType et)
         | CType.CMatrix(et, rows, cols) ->
             match et with
-            | CType.CFloat 32 -> Matrix(cols, rows)
-            | _ -> failwithf "[WGSL] unsupported matrix element type %A" et
+            // FShade matrices are row-major and are uploaded as they are, so a
+            // WGSL column holds a row of the matrix (see `CMulMatVec`).
+            | CType.CFloat 32 -> Matrix(rows, cols)
+            | CType.CFloat _ -> unsupported "WGSL has 32-bit floats only (%A): use float32 types in shaders" t
+            | _ -> unsupported "WGSL has float matrices only (%A)" t
         | CType.CArray(et, n) -> Array(ofCType et, Some n)
         | CType.CPointer(_, et) -> Array(ofCType et, None)
         | CType.CStruct(n, fields) ->
-            Struct(n, fields |> List.map (fun (ft, fn) -> fn, ofCType ft))
+            Struct(n, fields |> List.map (fun (ft, fn) -> Keywords.sanitize fn, ofCType ft))
         | CType.CIntrinsic i ->
             match i.tag with
-            | :? GLSLTextureLike as t ->
-                match t with
-                | GLSLTextureLike.GLSLSampler s ->
-                    Texture {
-                        dimension = s.dimension
-                        isShadow  = s.isShadow
-                        isArray   = s.isArray
-                        isMS      = s.isMS
-                        valueType = s.valueType
-                    }
-                | GLSLTextureLike.GLSLTexture t -> Texture t
-                | GLSLTextureLike.GLSLSamplerState shadow -> Sampler shadow
-                | GLSLTextureLike.GLSLImage img ->
-                    failwithf "[WGSL] storage images are not implemented yet (%A)" img
-            | _ ->
-                failwithf "[WGSL] unsupported intrinsic type %A" i
+            | :? WGSLSamplerType as s -> CombinedSampler s.texture
+            | _ -> failwithf "[WGSL] unsupported intrinsic type %A" i
 
     /// WGSL requires array elements in the uniform address space to have a
     /// stride that is a multiple of 16 bytes. Report the first violation with
@@ -182,7 +208,7 @@ module WGSLType =
             let s, a = sizeAlign e
             let stride = roundUp a s
             if stride % 16 <> 0 then
-                failwithf "[WGSL] uniform member '%s' is an array with element stride %d; WGSL requires a multiple of 16 (use vec4-aligned elements or a storage buffer)" path stride
+                unsupported "uniform member '%s' is an array with element stride %d; WGSL requires a multiple of 16 (use vec4-aligned elements or a storage buffer)" path stride
             validateUniform path e
         | Struct(_, fields) ->
             for (n, ft) in fields do validateUniform (path + "." + n) ft
@@ -194,6 +220,8 @@ type WGSLBufferField =
     {
         name    : string
         ctype   : CType
+        /// WGSL type of the field. `bool` uniforms are stored as `u32`.
+        typeName : string
         offset  : int
         size    : int
     }
@@ -208,6 +236,7 @@ type WGSLUniformBuffer =
         varName : string
         scope   : string option
         fields  : WGSLBufferField list
+        /// size of the buffer in bytes (a multiple of its alignment)
         size    : int
     }
 
@@ -224,16 +253,26 @@ type WGSLTextureBinding =
     {
         group    : int
         binding  : int
+        /// name of the WGSL variable
         name     : string
         typeName : string
+        /// name of the FShade sampler this texture belongs to
+        sampler  : string
+        /// semantic of the texture to bind (if known)
+        texture  : string option
     }
 
 type WGSLSamplerBinding =
     {
-        group   : int
-        binding : int
-        name    : string
+        group    : int
+        binding  : int
+        /// name of the WGSL variable
+        name     : string
         typeName : string
+        /// name of the FShade sampler this binding belongs to
+        sampler  : string
+        /// sampler state to create the `GPUSampler` from (if known)
+        state    : SamplerState option
     }
 
 /// A vertex input or fragment output, as seen by the host.
@@ -241,9 +280,12 @@ type WGSLAttribute =
     {
         name     : string
         semantic : string
+        /// `@location` of the attribute, -1 for builtins
         location : int
         typeName : string
         ctype    : CType
+        /// `@interpolate(...)` arguments, if any (e.g. "flat")
+        interpolation : string option
     }
 
 type WGSLStageInfo =

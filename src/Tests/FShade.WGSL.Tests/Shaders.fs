@@ -1,4 +1,4 @@
-namespace FShade.Tests.WGSL
+namespace FShade.Tests
 
 open Aardvark.Base
 open FShade

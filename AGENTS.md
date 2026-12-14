@@ -98,14 +98,14 @@ src/
 |  |                       #   Shader/Effect/ComputeShader/RaytracingEffect, Serializer, ShaderDebugger hook
 |  |- FShade.GLSL/         # GLSL backend: Config/Backend presets, Assembler, std140/std430 layout,
 |  |                       #   intrinsic tables, keyword mangling, extensions
-|  |- FShade.WGSL/         # WGSL/WebGPU backend: types + layout, intrinsic name translation,
-|  |                       #   Assembler, `ModuleCompiler.compileWGSL` (vertex, fragment, compute)
+|  |- FShade.WGSL/         # WGSL/WebGPU backend, independent of FShade.GLSL: types + layout,
+|  |                       #   intrinsic table, Assembler, `ModuleCompiler.compileWGSL`
 |  |- FShade.SpirV/        # direct SPIR-V backend: UNUSED and UNMAINTAINED (Vulkan goes through GLSL + glslang)
 |  `- FShade.Debug/        # hot-reload shader debugger (rebuilds projects, swaps shaders at runtime)
 |- FShade.Preprocessor/    # `fshadeaot` dotnet tool: ahead-of-time effect pickling via Mono.Cecil IL patching
 `- Tests/
    |- FShade.GLSL.Tests/   # NUnit: compile effects to GLSL, validate with glslang, regex-check output
-   |- FShade.WGSL.Tests/   # NUnit: compile effects to WGSL, regex-check output, write /tmp/wgsl for Deno
+   |- FShade.WGSL.Tests/   # NUnit: compile to WGSL and validate with Dawn (needs Node.js)
    |- FShade.Core.Tests/   # NUnit: optimizer, effect identity/caching, dependencies, serializer hashes
    `- FShade.Demo/         # scratch console app (not a test)
 ```
